@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import tarfile
 import tempfile
@@ -159,6 +160,7 @@ class InstallerTests(unittest.TestCase):
         source = (REPOSITORY / script).read_text()
         source = source.replace("/etc/os-release", str(root / "os-release"))
         source = source.replace("/usr/local", str(root / "usr/local"))
+        source = source.replace("/run/user", str(root / "run/user"))
         executable = root / script
         executable.write_text(source)
         environment = os.environ.copy()
@@ -232,6 +234,31 @@ class InstallerTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Both FreshClam updater mechanisms", result.stdout)
         self.assertFalse(any(name == "systemctl" and args[0] == "enable" for name, args, _ in calls))
+
+    def test_gnome_extensions_install_through_session_bus(self):
+        root = self.workspace()
+        home = root / "home/testuser"
+        (home / ".config").mkdir()
+        (home / ".config/gnome-extensions.txt").write_text(
+            "# comment\nnew@example.com\n\nold@example.com\n../../bad\n")
+        (home / ".local/share/gnome-shell/extensions/old@example.com").mkdir(parents=True)
+
+        result, calls, _ = self.run_installer(root=root)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("No session bus", result.stdout)
+        self.assertFalse(any(name == "sudo" and "gdbus" in args for name, args, _ in calls))
+
+        bus = root / "run/user/1000/bus"
+        bus.parent.mkdir(parents=True)
+        server = socket.socket(socket.AF_UNIX)
+        self.addCleanup(server.close)
+        server.bind(str(bus))
+        result, calls, _ = self.run_installer(root=root)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        installs = [args for name, args, _ in calls if name == "sudo" and "gdbus" in args]
+        self.assertEqual([args[-1] for args in installs], ["new@example.com"])
+        self.assertIn(f"DBUS_SESSION_BUS_ADDRESS=unix:path={bus}", installs[0])
+        self.assertIn("Invalid extension UUID: ../../bad", result.stdout)
 
     def test_invalid_or_unavailable_go(self):
         for version in ("../../bad", "1.99.0"):

@@ -231,6 +231,36 @@ sudo -H -u "${userName}" /bin/bash -e -- <<-EOT
   popd
 EOT
 
+log info "Installing GNOME Shell extensions"
+extensionsList="${userHome}/.config/gnome-extensions.txt"
+sessionBus=/run/user/1000/bus
+if [ ! -f "$extensionsList" ]; then
+  log warning "No extension list at ${extensionsList}, skipping"
+elif [ ! -S "$sessionBus" ]; then
+  log warning "No session bus for ${userName}; log in to GNOME and re-run to install extensions"
+else
+  while read -r uuid; do
+    [[ -z "$uuid" || "$uuid" == \#* ]] && continue
+    if [[ ! "$uuid" =~ ^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$ ]]; then
+      log warning "Invalid extension UUID: ${uuid}"
+      continue
+    fi
+    if [ -d "${userHome}/.local/share/gnome-shell/extensions/${uuid}" ]; then
+      log info "Extension ${uuid} already installed"
+      continue
+    fi
+    # Same D-Bus call Extension Manager uses; GNOME Shell shows a confirmation dialog.
+    if result=$(sudo -H -u "$userName" env DBUS_SESSION_BUS_ADDRESS="unix:path=${sessionBus}" \
+      gdbus call --session --timeout 300 --dest org.gnome.Shell.Extensions \
+      --object-path /org/gnome/Shell/Extensions \
+      --method org.gnome.Shell.Extensions.InstallRemoteExtension "$uuid" </dev/null); then
+      log info "Extension ${uuid}: ${result}"
+    else
+      log warning "Could not install extension ${uuid}"
+    fi
+  done <"$extensionsList"
+fi
+
 popd
 
 log success "Dev workstation configured successfully"
